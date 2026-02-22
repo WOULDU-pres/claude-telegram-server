@@ -33,6 +33,10 @@ export function setupBot() {
   const bot = new TelegramBot(config.botToken, { polling: true });
   const fullResponseChats = new Set();
 
+  bot.on('polling_error', (err) => {
+    console.error(`[${new Date().toISOString()}] Polling error: ${err.message}`);
+  });
+
   function isAllowed(chatId) {
     return chatId === config.allowedChatId;
   }

@@ -67,7 +67,11 @@ const TIMEOUT_MS = 5 * 60 * 1000;
 
 export async function* sendMessageStream(sessionId, message, retryCount = 0) {
   const env = { ...process.env };
-  delete env.CLAUDECODE;
+  for (const key of Object.keys(env)) {
+    if (key === 'CLAUDECODE' || key.startsWith('CLAUDE_CODE')) {
+      delete env[key];
+    }
+  }
 
   const child = spawn(
     config.claudePath,
@@ -77,6 +81,12 @@ export async function* sendMessageStream(sessionId, message, retryCount = 0) {
 
   const timeout = setTimeout(() => child.kill(), TIMEOUT_MS);
   let error = '';
+  let spawnError = null;
+
+  child.on('error', (err) => {
+    spawnError = err;
+    console.error('Claude spawn error:', err.message);
+  });
 
   child.stderr.on('data', (chunk) => {
     error += chunk.toString();
@@ -87,6 +97,8 @@ export async function* sendMessageStream(sessionId, message, retryCount = 0) {
     for await (const chunk of child.stdout) {
       yield chunk.toString();
     }
+
+    if (spawnError) throw spawnError;
 
     const code = await new Promise((resolve) => child.on('close', resolve));
     clearTimeout(timeout);
