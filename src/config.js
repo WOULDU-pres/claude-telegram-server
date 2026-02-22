@@ -14,4 +14,5 @@ export const config = {
   claudePath: process.env.CLAUDE_PATH || 'claude',
   workingDir: process.env.WORKING_DIR || process.env.HOME,
   maxMessageLength: 4096,
+  devServerUrl: process.env.DEV_SERVER_URL || null,
 };

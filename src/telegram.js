@@ -1,7 +1,12 @@
 import TelegramBot from 'node-telegram-bot-api';
 import { config } from './config.js';
-import { createSession, sendMessageStream, getSessionInfo } from './claude.js';
+import { createSession, sendMessage, sendMessageStream, getSessionInfo, listSessions, switchSession } from './claude.js';
 import { captureScreenshot } from './screenshot.js';
+import { detectCreatedFiles, readCreatedFile } from './fileHandler.js';
+
+function detectsFrontendChanges(text) {
+  return /\.(tsx?|jsx?|vue|svelte|css|scss|html)/.test(text);
+}
 
 export function filterCodeBlocks(text) {
   return text.replace(/```[\s\S]*?```/g, '').trim();
@@ -32,11 +37,35 @@ export function setupBot() {
     return chatId === config.allowedChatId;
   }
 
-  bot.onText(/^\/new$/, async (msg) => {
+  bot.onText(/^\/new(.*)$/, async (msg, match) => {
     const chatId = msg.chat.id;
     if (!isAllowed(chatId)) return;
-    const session = await createSession(chatId);
-    await bot.sendMessage(chatId, `새 세션이 시작되었습니다.\nSession ID: ${session.sessionId}`);
+    const name = match[1].trim() || '기본';
+    const session = await createSession(chatId, name);
+    await bot.sendMessage(chatId, `"${name}" 새 세션이 시작되었습니다.\nSession ID: ${session.sessionId}`);
+  });
+
+  bot.onText(/^\/project list$/, async (msg) => {
+    const chatId = msg.chat.id;
+    if (!isAllowed(chatId)) return;
+    const list = listSessions(chatId);
+    if (list.length === 0) {
+      return bot.sendMessage(chatId, '저장된 세션이 없습니다. /new <이름> 으로 시작하세요.');
+    }
+    const active = getSessionInfo(chatId);
+    const text = list.map(s =>
+      `${s.sessionId === active?.sessionId ? '▶' : '  '} ${s.name} (메시지: ${s.messageCount})`
+    ).join('\n');
+    await bot.sendMessage(chatId, `세션 목록:\n${text}`);
+  });
+
+  bot.onText(/^\/project switch (.+)$/, async (msg, match) => {
+    const chatId = msg.chat.id;
+    if (!isAllowed(chatId)) return;
+    const name = match[1].trim();
+    const session = await switchSession(chatId, name);
+    if (!session) return bot.sendMessage(chatId, `"${name}" 세션을 찾을 수 없습니다.`);
+    await bot.sendMessage(chatId, `"${name}" 세션으로 전환했습니다.`);
   });
 
   bot.onText(/^\/status$/, async (msg) => {
@@ -72,6 +101,34 @@ export function setupBot() {
     }
   });
 
+
+  bot.on('document', async (msg) => {
+    const chatId = msg.chat.id;
+    if (!isAllowed(chatId)) return;
+
+    const file = await bot.getFile(msg.document.file_id);
+    const url = `https://api.telegram.org/file/bot${config.botToken}/${file.file_path}`;
+    const res = await fetch(url);
+    const content = await res.text();
+    const filename = msg.document.file_name;
+
+    let sessionInfo = getSessionInfo(chatId);
+    if (!sessionInfo) sessionInfo = await createSession(chatId);
+
+    const prompt = `다음 파일을 받았습니다 (${filename}):\n\n${content}`;
+    const workingMsg = await bot.sendMessage(chatId, `${filename} 처리 중...`);
+
+    try {
+      const response = await sendMessage(sessionInfo.sessionId, prompt);
+      await bot.deleteMessage(chatId, workingMsg.message_id).catch(() => {});
+      const text = filterCodeBlocks(response).trim();
+      await bot.sendMessage(chatId, text || '파일을 처리했습니다.');
+    } catch (err) {
+      await bot.deleteMessage(chatId, workingMsg.message_id).catch(() => {});
+      await bot.sendMessage(chatId, `오류: ${err.message}`);
+    }
+  });
+
   bot.on('message', async (msg) => {
     const chatId = msg.chat.id;
     if (!isAllowed(chatId)) return;
@@ -80,7 +137,7 @@ export function setupBot() {
 
     let sessionInfo = getSessionInfo(chatId);
     if (!sessionInfo) {
-      sessionInfo = await createSession(chatId);
+      sessionInfo = await createSession(chatId, '기본');
     }
 
     const workingMsg = await bot.sendMessage(chatId, '작업 중...');
@@ -111,6 +168,26 @@ export function setupBot() {
 
       console.log(`[${new Date().toISOString()}] Claude response length: ${accumulated.length}`);
       sessionInfo.messageCount = (sessionInfo.messageCount || 0) + 1;
+
+      if (config.devServerUrl && detectsFrontendChanges(accumulated)) {
+        try {
+          await bot.sendMessage(chatId, '프론트엔드 변경 감지. 스크린샷 캡처 중...');
+          const buffer = await captureScreenshot(config.devServerUrl);
+          if (buffer) {
+            await bot.sendPhoto(chatId, buffer, { caption: `${config.devServerUrl} - ${new Date().toLocaleTimeString()}` });
+          }
+        } catch (err) {
+          console.error('Auto screenshot failed:', err.message);
+        }
+      }
+
+      const createdFiles = detectCreatedFiles(accumulated);
+      for (const filePath of createdFiles.slice(0, 3)) {
+        const buf = await readCreatedFile(filePath);
+        if (buf) {
+          await bot.sendDocument(chatId, buf, {}, { filename: filePath.split('/').pop() });
+        }
+      }
 
       const finalText = (includeFull ? accumulated : filterCodeBlocks(accumulated)).trim();
 

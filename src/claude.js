@@ -10,8 +10,8 @@ export async function loadSessions() {
   try {
     const data = await readFile(SESSIONS_FILE, 'utf8');
     const parsed = JSON.parse(data);
-    for (const [chatId, sessionInfo] of Object.entries(parsed)) {
-      sessions.set(Number(chatId), sessionInfo);
+    for (const [key, sessionInfo] of Object.entries(parsed)) {
+      sessions.set(key, sessionInfo);
     }
   } catch (err) {
     if (err.code !== 'ENOENT') {
@@ -29,17 +29,37 @@ export async function saveSessions() {
   }
 }
 
-export async function createSession(chatId) {
+export async function createSession(chatId, name = '기본') {
   const sessionId = crypto.randomUUID();
   const sessionInfo = {
     sessionId,
     chatId,
+    name,
     createdAt: new Date().toISOString(),
     messageCount: 0,
   };
-  sessions.set(chatId, sessionInfo);
+  sessions.set(`${chatId}:active`, sessionInfo);
+  sessions.set(`${chatId}:${name}`, sessionInfo);
   await saveSessions();
   return sessionInfo;
+}
+
+export function listSessions(chatId) {
+  const result = [];
+  for (const [key, info] of sessions.entries()) {
+    if (key.startsWith(`${chatId}:`) && !key.endsWith(':active')) {
+      result.push(info);
+    }
+  }
+  return result;
+}
+
+export async function switchSession(chatId, name) {
+  const session = sessions.get(`${chatId}:${name}`);
+  if (!session) return null;
+  sessions.set(`${chatId}:active`, session);
+  await saveSessions();
+  return session;
 }
 
 const MAX_RETRIES = 1;
@@ -96,5 +116,5 @@ export async function sendMessage(sessionId, message) {
 }
 
 export function getSessionInfo(chatId) {
-  return sessions.get(chatId) || null;
+  return sessions.get(`${chatId}:active`) || null;
 }
