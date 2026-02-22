@@ -1,16 +1,33 @@
 import 'dotenv/config';
 
-if (!process.env.BOT_TOKEN) {
-  throw new Error('BOT_TOKEN environment variable is required');
+function requireEnv(name) {
+  const value = process.env[name];
+  if (!value || !value.trim()) {
+    throw new Error(`${name} environment variable is required`);
+  }
+  return value.trim();
 }
 
-if (!process.env.ALLOWED_CHAT_ID) {
-  throw new Error('ALLOWED_CHAT_ID environment variable is required');
+export function parseAllowedChatId(rawValue) {
+  const normalized = String(rawValue ?? '').trim();
+  if (!/^-?\d+$/.test(normalized)) {
+    throw new Error('ALLOWED_CHAT_ID must be a valid integer');
+  }
+
+  const parsed = Number(normalized);
+  if (!Number.isSafeInteger(parsed)) {
+    throw new Error('ALLOWED_CHAT_ID is outside the safe integer range');
+  }
+
+  return parsed;
 }
+
+const botToken = requireEnv('BOT_TOKEN');
+const allowedChatId = parseAllowedChatId(requireEnv('ALLOWED_CHAT_ID'));
 
 export const config = {
-  botToken: process.env.BOT_TOKEN,
-  allowedChatId: Number(process.env.ALLOWED_CHAT_ID),
+  botToken,
+  allowedChatId,
   claudePath: process.env.CLAUDE_PATH || 'claude',
   workingDir: process.env.WORKING_DIR || process.env.HOME,
   maxMessageLength: 4096,

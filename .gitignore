@@ -144,6 +144,7 @@ vite.config.ts.timestamp-*
 .vite/
 
 .omc
+.omx
 .env
 sessions.json
 screenshots/
