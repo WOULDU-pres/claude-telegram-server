@@ -1,10 +1,7 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { config } from './config.js';
-
-const execFileAsync = promisify(execFile);
 
 const SESSIONS_FILE = join(process.cwd(), 'sessions.json');
 const sessions = new Map();
@@ -45,22 +42,57 @@ export async function createSession(chatId) {
   return sessionInfo;
 }
 
-export async function sendMessage(sessionId, message) {
+const MAX_RETRIES = 1;
+const TIMEOUT_MS = 5 * 60 * 1000;
+
+export async function* sendMessageStream(sessionId, message, retryCount = 0) {
+  const env = { ...process.env };
+  delete env.CLAUDECODE;
+
+  const child = spawn(
+    config.claudePath,
+    ['-p', '--session-id', sessionId, '--output-format', 'text', '--dangerously-skip-permissions', message],
+    { cwd: config.workingDir, env }
+  );
+
+  const timeout = setTimeout(() => child.kill(), TIMEOUT_MS);
+  let error = '';
+
+  child.stderr.on('data', (chunk) => {
+    error += chunk.toString();
+    console.error('Claude stderr:', chunk.toString());
+  });
+
   try {
-    const { stdout } = await execFileAsync(
-      config.claudePath,
-      ['-p', '--resume', sessionId, '--output-format', 'text', message],
-      {
-        timeout: 5 * 60 * 1000,
-        cwd: config.workingDir,
-        env: { ...process.env, CLAUDECODE: undefined },
-      }
-    );
-    return stdout;
+    for await (const chunk of child.stdout) {
+      yield chunk.toString();
+    }
+
+    const code = await new Promise((resolve) => child.on('close', resolve));
+    clearTimeout(timeout);
+
+    if (code !== 0 && retryCount < MAX_RETRIES) {
+      console.log(`Retrying... (attempt ${retryCount + 1})`);
+      yield* sendMessageStream(sessionId, message, retryCount + 1);
+    } else if (code !== 0) {
+      yield `\n오류 (exit ${code}): ${error.slice(0, 200)}`;
+    }
   } catch (err) {
-    console.error('Claude execFile error:', err.message);
-    return `Error: ${err.message}`;
+    clearTimeout(timeout);
+    if (retryCount < MAX_RETRIES) {
+      yield* sendMessageStream(sessionId, message, retryCount + 1);
+    } else {
+      yield `\n오류: ${err.message}`;
+    }
   }
+}
+
+export async function sendMessage(sessionId, message) {
+  let result = '';
+  for await (const chunk of sendMessageStream(sessionId, message)) {
+    result += chunk;
+  }
+  return result;
 }
 
 export function getSessionInfo(chatId) {

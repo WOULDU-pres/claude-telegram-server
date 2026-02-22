@@ -1,6 +1,6 @@
 import TelegramBot from 'node-telegram-bot-api';
 import { config } from './config.js';
-import { createSession, sendMessage, getSessionInfo } from './claude.js';
+import { createSession, sendMessageStream, getSessionInfo } from './claude.js';
 import { captureScreenshot } from './screenshot.js';
 
 export function filterCodeBlocks(text) {
@@ -84,22 +84,50 @@ export function setupBot() {
     }
 
     const workingMsg = await bot.sendMessage(chatId, '작업 중...');
+    console.log(`[${new Date().toISOString()}] Message from ${chatId}: ${msg.text}`);
 
     try {
-      const response = await sendMessage(sessionInfo.sessionId, msg.text);
-      sessionInfo.messageCount = (sessionInfo.messageCount || 0) + 1;
+      let accumulated = '';
+      let lastEdit = Date.now();
+      const EDIT_INTERVAL = 1500;
 
       const includeFull = fullResponseChats.has(chatId);
       fullResponseChats.delete(chatId);
 
-      const text = includeFull ? response : filterCodeBlocks(response);
-      const parts = splitMessage(text, config.maxMessageLength);
-
-      for (const part of parts) {
-        await bot.sendMessage(chatId, part);
+      for await (const chunk of sendMessageStream(sessionInfo.sessionId, msg.text)) {
+        accumulated += chunk;
+        const now = Date.now();
+        if (now - lastEdit > EDIT_INTERVAL && accumulated.trim()) {
+          const preview = (includeFull ? accumulated : filterCodeBlocks(accumulated)).trim();
+          if (preview) {
+            await bot.editMessageText(preview.slice(-3800), {
+              chat_id: chatId,
+              message_id: workingMsg.message_id,
+            }).catch(() => {});
+            lastEdit = now;
+          }
+        }
       }
-    } finally {
-      await bot.deleteMessage(chatId, workingMsg.message_id);
+
+      console.log(`[${new Date().toISOString()}] Claude response length: ${accumulated.length}`);
+      sessionInfo.messageCount = (sessionInfo.messageCount || 0) + 1;
+
+      const finalText = (includeFull ? accumulated : filterCodeBlocks(accumulated)).trim();
+
+      await bot.deleteMessage(chatId, workingMsg.message_id).catch(() => {});
+
+      if (!finalText) {
+        await bot.sendMessage(chatId, '(코드만 있는 응답입니다. /full 로 전체 보기)');
+      } else {
+        const parts = splitMessage(finalText, config.maxMessageLength).filter(p => p.trim());
+        for (const part of parts) {
+          await bot.sendMessage(chatId, part);
+        }
+      }
+    } catch (err) {
+      console.error('Message handling error:', err);
+      await bot.deleteMessage(chatId, workingMsg.message_id).catch(() => {});
+      await bot.sendMessage(chatId, `오류: ${err.message}`);
     }
   });
 
