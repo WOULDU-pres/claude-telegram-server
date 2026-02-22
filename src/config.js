@@ -12,5 +12,6 @@ export const config = {
   botToken: process.env.BOT_TOKEN,
   allowedChatId: Number(process.env.ALLOWED_CHAT_ID),
   claudePath: process.env.CLAUDE_PATH || 'claude',
+  workingDir: process.env.WORKING_DIR || process.env.HOME,
   maxMessageLength: 4096,
 };

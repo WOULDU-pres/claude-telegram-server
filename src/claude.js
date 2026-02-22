@@ -52,6 +52,7 @@ export async function sendMessage(sessionId, message) {
       ['-p', '--resume', sessionId, '--output-format', 'text', message],
       {
         timeout: 5 * 60 * 1000,
+        cwd: config.workingDir,
         env: { ...process.env, CLAUDECODE: undefined },
       }
     );
